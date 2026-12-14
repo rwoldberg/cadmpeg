@@ -59,6 +59,70 @@ pub(super) fn absent_members(
     absent
 }
 
+/// The regions that the stored member rings of `profile` state, where no
+/// arrangement face holds them: each selected region as its outer ring and
+/// its hole rings, each ring as the pieces that
+/// [`crate::design::geometry::stated_counted_ring`] reads. `None` unless every
+/// member names a curve of the sketch and every ring closes.
+pub(super) fn resolve_stated(
+    stream: &str,
+    profile: &DesignSketchProfileOperand,
+    sketch: &Sketch,
+    curves: &[SketchCurveIdentity],
+    entities: &[SketchEntity],
+    resolution: ScopedExtrudeProfileResolution<'_>,
+) -> Result<Option<PlanarProfileRef>, CodecError> {
+    let Some(selection) = profile.planar_region_selection() else {
+        return Ok(None);
+    };
+    let Ok(owner) = u32::try_from(profile.entity_id.suffix()) else {
+        return Ok(None);
+    };
+    let mut regions = Vec::new();
+    for selected in selection.selected_regions() {
+        let (mut outer, mut holes) = (None, Vec::new());
+        for ring in &selected.own {
+            let mut members = Vec::new();
+            for member in &ring.members {
+                let Some(entity) =
+                    sketch_profile_member_entity(stream, owner, member, sketch, curves, entities)
+                else {
+                    return Ok(None);
+                };
+                members.push((
+                    SketchEntityUse {
+                        entity: entity.clone(),
+                        reversed: member.incidence_flag,
+                    },
+                    member.incidence_values.map(u32::from),
+                ));
+            }
+            let Some(boundary) = crate::design::geometry::stated_counted_ring(
+                &members,
+                entities,
+                resolution.linear_tolerance,
+                resolution.ctx,
+            )?
+            else {
+                return Ok(None);
+            };
+            if ring.hole {
+                holes.push(boundary);
+            } else if outer.replace(boundary).is_some() {
+                return Ok(None);
+            }
+        }
+        let Some(outer) = outer else {
+            return Ok(None);
+        };
+        let Ok(region) = crate::design::profiles::SketchProfileRegion::trimmed(outer, holes) else {
+            return Ok(None);
+        };
+        regions.push(region);
+    }
+    Ok(PlanarProfileRef::sketch_regions(sketch.id.clone(), regions).ok())
+}
+
 fn resolve_with_bridge(
     stream: &str,
     profile: &DesignSketchProfileOperand,

@@ -1025,6 +1025,24 @@ fn bind_one_extrude_profile_selection(
                     );
                     break 'feature_edit;
                 }
+                if let Some((operand, stream)) =
+                    unresolved_region_operand.zip(native_stream(&scope.id))
+                {
+                    if let Some(selected) = region_members::resolve_stated(
+                        stream,
+                        operand,
+                        sketch,
+                        curve_resolution.curve_identities,
+                        curve_resolution.sketch_entities,
+                        scoped_resolution,
+                    )? {
+                        *profile = ProfileRef::Planar(selected);
+                        losses.push(crate::loss::F3dLossCode::FeatureProfileStoredRingsAssumed.note(format!(
+                            "Feature {feature_id} takes its profile regions from the curve pieces that its stored member rings name, because no arrangement face holds those rings."
+                        )));
+                        break 'feature_edit;
+                    }
+                }
                 if unresolved_region_operand.is_some() {
                     *profile = ProfileRef::Planar(
                         PlanarProfileRef::sketch_selection(

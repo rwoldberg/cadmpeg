@@ -2,12 +2,16 @@
 //! Check counted member pieces against the partition of a member ring.
 
 use super::{
-    analytic_segment_intersections, arrangement_split_parameters, profile_use_segment,
-    sketch_geometry_parameter_range, sketch_geometry_speed_bound, ArrangementRing, CodecError,
-    Point2, ProfileBoundarySegment, ProfileGeometryWork,
+    analytic_segment_intersections, arrangement_split_parameters, point_distance,
+    profile_use_segment, sketch_geometry_parameter_range, sketch_geometry_point,
+    sketch_geometry_speed_bound, ArrangementRing, CodecError, Point2, ProfileBoundarySegment,
+    ProfileGeometryWork,
 };
+use crate::design::profiles::SketchProfileBoundaryUse;
 use crate::design::sketches::{SketchEntity, SketchEntityUse, SketchGeometry};
+use cadmpeg_core::decode::DecodeContext;
 use cadmpeg_ir::design::ops::sketch::PlanarCurve;
+use cadmpeg_ir::geometry::procedural_curves::DirectedParameterRange;
 
 use std::f64::consts::TAU;
 
@@ -15,7 +19,7 @@ use std::f64::consts::TAU;
 /// with its curve and direction, and that fragment is piece `k` of the `n`
 /// pieces into which the other curves of the ring cut the curve. Pieces
 /// follow the curve's parameter direction. The first piece of a circle
-/// holds angle zero, or ends there.
+/// starts at angle zero when a cut lies there, and otherwise holds angle zero.
 pub(super) fn ring_holds(
     ring: &ArrangementRing,
     members: &[(SketchEntityUse, [u32; 2])],
@@ -128,6 +132,111 @@ pub(super) fn ring_holds(
     Ok(true)
 }
 
+/// The boundary that the counted members of one ring state: each member
+/// `(use, [k, n])` as piece `k` of the `n` pieces into which the other curves
+/// of the ring cut its curve, run in the direction of the use. `None` unless
+/// the other curves of the ring cut every member curve into its stated count
+/// and the directed pieces join end to end into one closed ring.
+pub(super) fn stated_ring(
+    members: &[(SketchEntityUse, [u32; 2])],
+    entities: &[SketchEntity],
+    tolerance: f64,
+    ctx: &DecodeContext<'_>,
+) -> Result<Option<Vec<SketchProfileBoundaryUse>>, CodecError> {
+    let mut curves = Vec::<&SketchEntity>::new();
+    for (member, _) in members {
+        if curves.iter().any(|curve| curve.id() == &member.entity) {
+            continue;
+        }
+        let Some(entity) = entities.iter().find(|entity| entity.id() == &member.entity) else {
+            return Ok(None);
+        };
+        curves.push(entity);
+    }
+    let mut segments = Vec::new();
+    for curve in &curves {
+        let Some(segment) = full_segment(curve) else {
+            return Ok(None);
+        };
+        segments.push(segment);
+    }
+    let mut uses = Vec::new();
+    let mut ends = Vec::new();
+    for (member, [ordinal, count]) in members {
+        let Some(curve_index) = curves.iter().position(|curve| curve.id() == &member.entity) else {
+            return Ok(None);
+        };
+        let mut cuts = Vec::new();
+        for (other_index, other) in segments.iter().enumerate() {
+            if other_index == curve_index {
+                continue;
+            }
+            if let Some(points) = analytic_segment_intersections(&segments[curve_index], other) {
+                cuts.extend(points.into_iter().flatten());
+            }
+        }
+        let Some(CurvePieces { pieces, .. }) = curve_pieces(curves[curve_index], &cuts, tolerance)?
+        else {
+            return Ok(None);
+        };
+        if usize::try_from(*count).ok() != Some(pieces.len()) {
+            return Ok(None);
+        }
+        let Some(piece) = usize::try_from(*ordinal)
+            .ok()
+            .and_then(|ordinal| ordinal.checked_sub(1))
+            .and_then(|index| pieces.get(index))
+        else {
+            return Ok(None);
+        };
+        let geometry = &curves[curve_index].geometry;
+        let (Some(low), Some(high)) = (
+            sketch_geometry_point(geometry, piece[0], ctx)?,
+            sketch_geometry_point(geometry, piece[1], ctx)?,
+        ) else {
+            return Ok(None);
+        };
+        let Ok(parameter_range) = DirectedParameterRange::new(*piece) else {
+            return Ok(None);
+        };
+        ends.push(if member.reversed {
+            [high, low]
+        } else {
+            [low, high]
+        });
+        uses.push(SketchProfileBoundaryUse {
+            entity: member.entity.clone(),
+            parameter_range,
+            reversed: member.reversed,
+        });
+    }
+    let Some(first) = ends.first() else {
+        return Ok(None);
+    };
+    let mut visited = vec![false; ends.len()];
+    let mut order = vec![0];
+    visited[0] = true;
+    let mut at = first[1];
+    while order.len() < ends.len() {
+        let mut next = ends
+            .iter()
+            .enumerate()
+            .filter(|(index, end)| !visited[*index] && point_distance(end[0], at) <= tolerance);
+        let (Some((index, end)), None) = (next.next(), next.next()) else {
+            return Ok(None);
+        };
+        visited[index] = true;
+        order.push(index);
+        at = end[1];
+    }
+    if point_distance(at, first[0]) > tolerance {
+        return Ok(None);
+    }
+    Ok(Some(
+        order.into_iter().map(|index| uses[index].clone()).collect(),
+    ))
+}
+
 /// The segment of a whole line, circular arc, or circle.
 fn full_segment(entity: &SketchEntity) -> Option<ProfileBoundarySegment> {
     match entity.geometry {
@@ -166,9 +275,14 @@ fn curve_pieces(
         let mut angles = cuts
             .iter()
             .map(|point| {
-                (point.v - center.v)
+                let angle = (point.v - center.v)
                     .atan2(point.u - center.u)
-                    .rem_euclid(TAU)
+                    .rem_euclid(TAU);
+                if TAU - angle <= parameter_tolerance {
+                    0.0
+                } else {
+                    angle
+                }
             })
             .collect::<Vec<_>>();
         angles.sort_by(f64::total_cmp);
@@ -180,6 +294,16 @@ fn curve_pieces(
         }
         let pieces = match angles.as_slice() {
             [] => vec![[0.0, TAU]],
+            [first, ..] if *first <= parameter_tolerance => {
+                let mut pieces = angles
+                    .windows(2)
+                    .map(|pair| [pair[0], pair[1]])
+                    .collect::<Vec<_>>();
+                if let Some(last) = angles.last() {
+                    pieces.push([*last, TAU]);
+                }
+                pieces
+            }
             [first, ..] => {
                 let mut pieces = Vec::new();
                 if let Some(last) = angles.last() {

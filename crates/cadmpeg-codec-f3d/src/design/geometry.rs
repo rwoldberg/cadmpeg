@@ -2038,6 +2038,17 @@ pub(super) fn arrangement_regions_matching_counted_rings(
     )
 }
 
+/// The directed boundary that one counted member ring states, as
+/// [`counted_incidence::stated_ring`] reads it.
+pub(super) fn stated_counted_ring(
+    members: &[(crate::design::sketches::SketchEntityUse, [u32; 2])],
+    entities: &[crate::design::sketches::SketchEntity],
+    tolerance: f64,
+    ctx: &DecodeContext<'_>,
+) -> Result<Option<Vec<crate::design::profiles::SketchProfileBoundaryUse>>, CodecError> {
+    counted_incidence::stated_ring(members, entities, tolerance, ctx)
+}
+
 /// Resolve named boundaries only when unnamed curves split their faces and
 /// the full arrangement has no walk on the same boundary curves.
 pub(super) fn arrangement_regions_matching_counted_named_rings(

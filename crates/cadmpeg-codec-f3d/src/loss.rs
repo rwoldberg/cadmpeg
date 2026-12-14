@@ -844,6 +844,10 @@ pub(crate) enum F3dLossCode {
     /// A profile selection within a Sketch resolves to no region of the Sketch
     /// curves and stays a native pick. The message names the reason.
     FeatureProfileRegionUnresolved,
+    /// Extrude profile selections took each region from the curve pieces that
+    /// its stored member rings name, because no arrangement face holds the
+    /// rings.
+    FeatureProfileStoredRingsAssumed,
     /// The status record of a typed profile member lists a
     /// `PROFILE_REFERENCE_LOST` record. The member contributes a region only
     /// when its complete group resolves.
@@ -1913,6 +1917,7 @@ impl F3dLossCode {
             Self::FeatureProfilePartialEntryAssumed => "feature.profile-partial-entry-assumed",
             Self::FeatureProfileRegionIdentitiesStale => "feature.profile-region-identities-stale",
             Self::FeatureProfileRegionUnresolved => "feature.profile-region-unresolved",
+            Self::FeatureProfileStoredRingsAssumed => "feature.profile-stored-rings-assumed",
             Self::FeatureProfileMemberReferenceLost => "feature.profile-member-reference-lost",
             Self::FeatureProfileTextGlyphsAssumed => "feature.profile-text-glyphs-assumed",
             Self::FeatureProfileTextGlyphsNative => "feature.profile-text-glyphs-native",
@@ -2741,6 +2746,7 @@ impl F3dLossCode {
             | Self::FeatureProfileLoopFlagsAssumed
             | Self::FeatureProfileRegionIdentitiesStale
             | Self::FeatureProfileRegionUnresolved
+            | Self::FeatureProfileStoredRingsAssumed
             | Self::FeatureProfileMemberReferenceLost
             | Self::FeatureProfileTextGlyphsAssumed
             | Self::FeatureProfileTextGlyphsNative
@@ -3352,6 +3358,7 @@ impl F3dLossCode {
             | Self::FeatureProfileLoopFlagsAssumed
             | Self::FeatureProfileRegionIdentitiesStale
             | Self::FeatureProfileRegionUnresolved
+            | Self::FeatureProfileStoredRingsAssumed
             | Self::FeatureProfileMemberReferenceLost
             | Self::FeatureProfileTextGlyphsAssumed
             | Self::FeatureProfileTextGlyphsNative
@@ -4109,6 +4116,7 @@ mod tests {
                 "feature.profile-cut-regions-assumed",
                 "feature.profile-region-identities-stale",
                 "feature.profile-region-unresolved",
+                "feature.profile-stored-rings-assumed",
                 "feature.profile-member-reference-lost",
                 "feature.profile-text-glyphs-assumed",
                 "feature.profile-text-glyphs-native",

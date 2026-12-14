@@ -375,3 +375,123 @@ fn counted_named_selection_requires_assumption_permission() {
     assert!(!selected.permits_named_assumption(false));
     assert!(selected.permits_named_assumption(true));
 }
+
+/// The boundary that counted `members` state when no arrangement face holds
+/// them.
+fn stated(
+    entities: &[SketchEntity],
+    members: &[(&SketchEntity, bool, [u32; 2])],
+) -> Option<Vec<crate::design::profiles::SketchProfileBoundaryUse>> {
+    let members = members
+        .iter()
+        .map(|(entity, reversed, incidence)| {
+            (
+                SketchEntityUse {
+                    entity: entity.id().clone(),
+                    reversed: *reversed,
+                },
+                *incidence,
+            )
+        })
+        .collect::<Vec<_>>();
+    crate::test_support::with_decode_context(|ctx| {
+        super::super::super::stated_counted_ring(&members, entities, PROFILE_PROGRAM_TOLERANCE, ctx)
+    })
+    .unwrap()
+}
+
+#[test]
+fn stated_ring_takes_each_member_piece_of_its_own_ring_partition() {
+    // The line from (0, -6) to (0, 6) cuts the circle at pi/2 and 3pi/2. The
+    // first circle piece holds angle zero, so the left arc is piece 2 of 2.
+    // The circle cuts the line at y = -5 and y = 5: the middle is piece 2 of 3.
+    let (_, entities) = divided_circle(false);
+    let [circle, line] = [&entities[0], &entities[1]];
+    let ring = stated(&entities, &[(circle, false, [2, 2]), (line, false, [2, 3])])
+        .expect("a closed ring");
+    let [arc, chord] = ring.as_slice() else {
+        panic!("two pieces: {ring:?}");
+    };
+    let close = |left: [f64; 2], right: [f64; 2]| {
+        (left[0] - right[0]).abs() < 1.0e-9 && (left[1] - right[1]).abs() < 1.0e-9
+    };
+    let half = std::f64::consts::FRAC_PI_2;
+    assert_eq!(arc.entity, *circle.id());
+    assert!(
+        close(arc.parameter_range.endpoints(), [half, 3.0 * half]),
+        "{arc:?}"
+    );
+    assert_eq!(chord.entity, *line.id());
+    assert!(!chord.reversed);
+    assert!(
+        close(chord.parameter_range.endpoints(), [1.0 / 12.0, 11.0 / 12.0]),
+        "{chord:?}"
+    );
+}
+
+#[test]
+fn stated_ring_refuses_a_count_that_its_own_ring_does_not_cut() {
+    let (_, entities) = divided_circle(false);
+    let [circle, line] = [&entities[0], &entities[1]];
+    assert!(stated(&entities, &[(circle, false, [2, 2]), (line, false, [2, 2])]).is_none());
+}
+
+#[test]
+fn stated_ring_refuses_pieces_that_do_not_close() {
+    // The right arc runs from (0, -5) to (0, 5); the middle of the line, run
+    // forward, also runs from (0, -5) to (0, 5), so the two do not join.
+    let (_, entities) = divided_circle(false);
+    let [circle, line] = [&entities[0], &entities[1]];
+    assert!(stated(&entities, &[(circle, false, [1, 2]), (line, false, [2, 3])]).is_none());
+    assert!(stated(&entities, &[(circle, false, [1, 2]), (line, true, [2, 3])]).is_some());
+}
+
+/// A circle of radius 5 at the origin and a line through its centre whose
+/// end heights are `-lift` and `lift`, so that it cuts the circle at angle
+/// zero to within rounding.
+fn halved_circle(lift: f64) -> (Sketch, Vec<SketchEntity>) {
+    let id = SketchId::mint("synthetic:test:id#counted-halved").unwrap();
+    let entities = vec![
+        SketchEntity::new(
+            SketchEntityId::mint("synthetic:test:id#counted-halved-circle").unwrap(),
+            id.clone(),
+            SketchGeometry::circle(Point2::new(0.0, 0.0), Length::new(5.0).unwrap()).unwrap(),
+        ),
+        line_entity(&id, "diameter", (-6.0, -lift), (6.0, lift)),
+    ];
+    (sketch_with_loops(id, &[]), entities)
+}
+
+#[test]
+fn a_cut_at_angle_zero_starts_the_first_circle_piece() {
+    // The upper half is piece 1 of 2 of the circle, from 0 to pi, and the
+    // middle of the line, run forward, is piece 2 of 3.
+    for lift in [0.0, 1.0e-17, -1.0e-17] {
+        let (sketch, entities) = halved_circle(lift);
+        let [circle, line] = [&entities[0], &entities[1]];
+        let upper = [(circle, false, [1, 2]), (line, false, [2, 3])];
+        let lower = [(circle, false, [2, 2]), (line, true, [2, 3])];
+        assert!(
+            counted_selection(&sketch, &entities, &[upper.to_vec()]).is_some(),
+            "{lift}"
+        );
+        assert!(
+            counted_selection(&sketch, &entities, &[lower.to_vec()]).is_some(),
+            "{lift}"
+        );
+        assert!(
+            stated(&entities, &[(circle, false, [2, 2]), (line, false, [2, 3])]).is_none(),
+            "{lift}"
+        );
+        let ring = stated(&entities, &upper).expect("a closed ring");
+        let arc = ring
+            .iter()
+            .find(|use_| use_.entity == *circle.id())
+            .unwrap();
+        let [start, end] = arc.parameter_range.endpoints();
+        assert!(
+            start.abs() < 1.0e-9 && (end - std::f64::consts::PI).abs() < 1.0e-9,
+            "{lift}: {arc:?}"
+        );
+    }
+}
